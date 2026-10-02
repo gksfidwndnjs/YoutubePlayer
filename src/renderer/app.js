@@ -328,6 +328,21 @@ function setAlbumArt(video) {
 function updateVideoInfo(video) {
   el('video-title').textContent = video.title || video.videoId || 'NULL';
   el('video-channel').textContent = video.channel || 'NULL';
+  updateMediaSession(video);
+}
+
+// Without metadata, Windows' media flyout (and anything reading the system media
+// session) shows only the window title, "Metalwave for YouTube".
+function updateMediaSession(video) {
+  if (!('mediaSession' in navigator)) return;
+  const artwork = video.videoId && !video.localPath
+    ? [{ src: hqThumbUrl(video.videoId), sizes: '480x360', type: 'image/jpeg' }]
+    : [];
+  navigator.mediaSession.metadata = new MediaMetadata({
+    title: video.title || video.videoId || '',
+    artist: (video.channel || '').replace(/\s*-\s*Topic$/i, ''),
+    artwork,
+  });
 }
 
 // ── Lyrics (LRCLIB) ──────────────────────────────────────────────────────────
@@ -824,6 +839,7 @@ function clearQueue() {
   el('player-disc').classList.remove('spinning');
   el('video-title').textContent = 'NULL';
   el('video-channel').textContent = 'NULL';
+  if ('mediaSession' in navigator) navigator.mediaSession.metadata = null;
   resetLyrics();
   updatePlayPauseBtn();
   renderQueue();
@@ -869,6 +885,7 @@ function resetPlayer(titleText) {
   setLoading(false);
   el('video-title').textContent = 'NULL';
   el('video-channel').textContent = 'NULL';
+  if ('mediaSession' in navigator) navigator.mediaSession.metadata = null;
   resetLyrics();
   clearAlbumArt();
   el('player-disc').classList.remove('spinning');
