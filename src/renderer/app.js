@@ -22,6 +22,8 @@ const BATCH_GAP_MS = 800; // breathing room between batch downloads
 const PLAYBACK_SAVE_INTERVAL_MS = 5000;
 // A second mid-track death inside this window means re-extracting is not the answer.
 const MID_PLAY_RECOVER_COOLDOWN_MS = 30000;
+// Past this point in a track, Previous restarts it instead of going back a track.
+const PREV_RESTART_THRESHOLD_S = 3;
 const SEARCH_MAX_RESULTS = 15;
 const YT_SEARCH_API = 'https://www.googleapis.com/youtube/v3/search';
 const YT_PLAYLIST_API = 'https://www.googleapis.com/youtube/v3/playlists';
@@ -249,6 +251,15 @@ async function resolveAudioSrc(video, { refresh = false } = {}) {
 function setAudioSrc(audio, src) {
   audio.crossOrigin = /^https?:/i.test(src) ? 'anonymous' : null;
   audio.src = src;
+}
+
+// Unload without raising an error. Assigning src = '' fires a "Empty src attribute"
+// error event while currentSrc still holds the previous stream URL, and by the time it
+// is dispatched the next track is current — so the mid-play recovery took it for the new
+// stream dying and reloaded the track from the start a moment after it began playing.
+function clearAudioSrc(audio) {
+  audio.removeAttribute('src');
+  audio.load();
 }
 
 // When playback of a remote stream fails, re-run the identical URL through the main
@@ -583,7 +594,7 @@ function updatePlayPauseBtn() {
 async function playVideo(video) {
   const audio = el('youtube-player');
   audio.pause();
-  audio.src = '';
+  clearAudioSrc(audio);
 
   state.currentVideo = video;
   state.playing = false;
@@ -656,9 +667,17 @@ function playFromQueue(index) {
   playVideo(state.queue[index]);
 }
 
-const playNext = () => { if (state.currentIndex < state.queue.length - 1) playFromQueue(state.currentIndex + 1); };
+// Next on the last track wraps to the first, whatever the playback mode.
+const playNext = () => {
+  if (!state.queue.length) return;
+  playFromQueue(state.currentIndex < state.queue.length - 1 ? state.currentIndex + 1 : 0);
+};
+// Previous within the first few seconds goes to the previous track; past that it
+// restarts the current one. Seeking keeps the loaded stream, so no re-extraction.
 const playPrev = () => {
-  if (state.currentIndex > 0) playFromQueue(state.currentIndex - 1);
+  const audio = el('youtube-player');
+  if (state.currentVideo && audio.currentTime > PREV_RESTART_THRESHOLD_S) audio.currentTime = 0;
+  else if (state.currentIndex > 0) playFromQueue(state.currentIndex - 1);
   else if (state.currentVideo) playFromQueue(0);
 };
 
@@ -829,7 +848,7 @@ function clearQueue() {
 
   const audio = el('youtube-player');
   audio.pause();
-  audio.src = '';
+  clearAudioSrc(audio);
 
   el('progress-bar').value = 0;
   el('time-current').textContent = '0:00';
@@ -880,7 +899,7 @@ const getActivePlaylist = () =>
 
 function resetPlayer(titleText) {
   const audio = el('youtube-player');
-  audio.pause(); audio.src = '';
+  audio.pause(); clearAudioSrc(audio);
   state.playing = false; state.currentVideo = null; state.currentIndex = -1;
   setLoading(false);
   el('video-title').textContent = 'NULL';
@@ -1407,8 +1426,8 @@ function initAudio(audio) {
   audio.addEventListener('error', async () => {
     const video = state.currentVideo;
     if (!video || video.localPath || recovering) return;
-    // Switching tracks clears the source first, and an empty src raises this same event.
     // Only a live remote stream can have genuinely died, so anything else is not ours.
+    // (Switching tracks unloads via clearAudioSrc, which raises no error at all.)
     if (!/^https?:/i.test(audio.currentSrc || '')) return;
     if (Date.now() - lastRecoverAt < MID_PLAY_RECOVER_COOLDOWN_MS) return;
     recovering = true;
