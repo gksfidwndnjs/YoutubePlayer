@@ -248,7 +248,49 @@ async function resolveAudioSrc(video, { refresh = false } = {}) {
 // belong to, and googlevideo answers that mismatch with a 403 — which reaches us as an
 // unhelpful "Format error". 'anonymous' drops the cookies from the request. It must be
 // set before the src assignment to take effect, and must not be set for local files.
+//
+// An HLS manifest cannot go into src: Chromium has no native HLS here, so hls.js feeds
+// it through Media Source Extensions. audio.src then holds a blob: URL, and hlsSrc keeps
+// the manifest URL for the recovery and probe paths that need the real address.
+let hls = null;
+let hlsSrc = null;
+let hlsFatal = null; // why the last HLS stream died; audio.error stays empty for these
+
+const isHlsUrl = (src) => /\/hls_playlist\/|\.m3u8(\?|$)/i.test(src || '');
+
+function detachHls() {
+  if (hls) hls.destroy();
+  hls = null;
+  hlsSrc = null;
+}
+
+// The stream actually being played: the manifest for HLS, otherwise the element's own.
+const remoteSrc = (audio) => hlsSrc || audio.currentSrc || '';
+
 function setAudioSrc(audio, src) {
+  detachHls();
+  hlsFatal = null;
+  if (isHlsUrl(src)) {
+    const Hls = require('hls.js');
+    audio.crossOrigin = null;
+    const inst = new Hls();
+    hls = inst;
+    hlsSrc = src;
+    // A fatal hls.js error never reaches the element as a media error, so a pending
+    // play() would wait forever and the mid-play recovery would never hear of it.
+    // Destroying detaches the media, which rejects a pending play(); the synthetic
+    // error event hands a stream that died mid-play to the usual recovery.
+    inst.on(Hls.Events.ERROR, (_, data) => {
+      if (!data.fatal || hls !== inst) return;
+      hlsFatal = `HLS ${data.type}: ${data.details}${data.response?.code ? ' ' + data.response.code : ''}`;
+      inst.destroy();
+      hls = null; // hlsSrc stays so the recovery can see a remote stream died
+      audio.dispatchEvent(new Event('error'));
+    });
+    inst.loadSource(src);
+    inst.attachMedia(audio);
+    return;
+  }
   audio.crossOrigin = /^https?:/i.test(src) ? 'anonymous' : null;
   audio.src = src;
 }
@@ -258,6 +300,7 @@ function setAudioSrc(audio, src) {
 // is dispatched the next track is current — so the mid-play recovery took it for the new
 // stream dying and reloaded the track from the start a moment after it began playing.
 function clearAudioSrc(audio) {
+  detachHls();
   audio.removeAttribute('src');
   audio.load();
 }
@@ -276,6 +319,7 @@ async function probeFailedSrc(src) {
 const MEDIA_ERR_NAME = { 1: 'ABORTED', 2: 'NETWORK', 3: 'DECODE', 4: 'SRC_NOT_SUPPORTED' };
 
 function mediaErrorDetail(audio, err) {
+  if (hlsFatal) return hlsFatal;
   const e = audio.error;
   if (e) return `${MEDIA_ERR_NAME[e.code] || e.code}${e.message ? ': ' + e.message : ''}`;
   return err?.message || String(err);
@@ -624,7 +668,7 @@ async function playVideo(video) {
     return;
   } catch (err) {
     console.warn(`[playback] ${trackKey(video)} failed:`, mediaErrorDetail(audio, err));
-    await probeFailedSrc(audio.src);
+    await probeFailedSrc(remoteSrc(audio));
     // Only a remote stream can be recovered by re-extracting; a local file cannot.
     if (!video.localPath) {
       try {
@@ -1428,13 +1472,13 @@ function initAudio(audio) {
     if (!video || video.localPath || recovering) return;
     // Only a live remote stream can have genuinely died, so anything else is not ours.
     // (Switching tracks unloads via clearAudioSrc, which raises no error at all.)
-    if (!/^https?:/i.test(audio.currentSrc || '')) return;
+    if (!/^https?:/i.test(remoteSrc(audio))) return;
     if (Date.now() - lastRecoverAt < MID_PLAY_RECOVER_COOLDOWN_MS) return;
     recovering = true;
     lastRecoverAt = Date.now();
     const resumeAt = audio.currentTime;
     console.warn(`[playback] ${trackKey(video)} died at ${resumeAt.toFixed(1)}s:`, mediaErrorDetail(audio));
-    await probeFailedSrc(audio.src);
+    await probeFailedSrc(remoteSrc(audio));
     try {
       const src = await resolveAudioSrc(video, { refresh: true });
       if (state.currentVideo !== video) return; // user moved on while we were fetching

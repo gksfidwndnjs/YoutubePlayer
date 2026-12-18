@@ -868,10 +868,16 @@ async function urlPlayable(url) {
   }
 }
 
+// Some clients (web_embedded, as of 2026-12) no longer list audio-only formats and
+// offer only HLS variants with muxed video. The renderer plays those through hls.js;
+// itag 93 is the smallest variant that still carries AAC-LC audio, so it costs the
+// least video bandwidth without dropping to the HE-AAC of 91/92.
+const HLS_AUDIO_FALLBACK = '93/94/95/96/best';
+
 async function extractAudioUrl(videoId, quality, client) {
   const fmt = quality === 'standard'
-    ? 'bestaudio[abr<=128]/bestaudio'
-    : 'bestaudio[ext=webm]/bestaudio[ext=m4a]/bestaudio/best';
+    ? `bestaudio[abr<=128]/bestaudio/${HLS_AUDIO_FALLBACK}`
+    : `bestaudio[ext=webm]/bestaudio[ext=m4a]/bestaudio/${HLS_AUDIO_FALLBACK}`;
   const raw = await youtubeDl(
     YT_WATCH_URL(videoId),
     { getUrl: true, format: fmt, noPlaylist: true, noWarnings: true },
